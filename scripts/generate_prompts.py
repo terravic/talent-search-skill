@@ -10,7 +10,12 @@ from __future__ import annotations
 
 import argparse
 import sys
-from typing import Dict, List
+from typing import Dict
+
+try:
+    from ._common import configure_utf8_stdio, non_empty_str, positive_int
+except ImportError:
+    from _common import configure_utf8_stdio, non_empty_str, positive_int
 
 
 PROMPT_TEMPLATES: Dict[str, Dict[str, str]] = {
@@ -60,9 +65,16 @@ def build_system_and_user_prompt(
     location: str = "United States",
     strict_table_only: bool = True,
 ) -> str:
-    """Constructs a comprehensive, production-ready talent intelligence prompt."""
-    focus_clause = f"\n- **Special Focus & Criteria:** {focus}" if focus else ""
-    loc_clause = f"\n- **Geographic Scope:** {location}" if location else ""
+    """Construct a comprehensive, production-ready talent intelligence prompt."""
+    if not role or not role.strip():
+        raise ValueError("role cannot be empty.")
+    if not industry or not industry.strip():
+        raise ValueError("industry cannot be empty.")
+    if count < 1:
+        raise ValueError(f"count must be >= 1 (got {count})")
+
+    focus_clause = f"\n- **Special Focus & Criteria:** {focus.strip()}" if focus.strip() else ""
+    loc_clause = f"\n- **Geographic Scope:** {location.strip()}" if location.strip() else ""
 
     strict_instruction = (
         "Strict Requirement: Output ONLY the single Markdown table. Do not include introductory text, conversational greetings, commentary, or closing remarks."
@@ -70,11 +82,11 @@ def build_system_and_user_prompt(
         else "Present findings in the standardized Markdown table accompanied by brief executive highlights."
     )
 
-    prompt = f"""<talent_intelligence_request>
+    return f"""<talent_intelligence_request>
 Identify and profile exactly {count} top-tier executive leaders matching the following criteria:
 
-- **Target Role/Title:** {role}
-- **Industry/Sector:** {industry}{loc_clause}{focus_clause}
+- **Target Role/Title:** {role.strip()}
+- **Industry/Sector:** {industry.strip()}{loc_clause}{focus_clause}
 - **Target Count (N):** {count}
 
 <execution_guidelines>
@@ -93,10 +105,10 @@ Identify and profile exactly {count} top-tier executive leaders matching the fol
 </constraints>
 </talent_intelligence_request>"""
 
-    return prompt
-
 
 def main() -> int:
+    configure_utf8_stdio()
+
     parser = argparse.ArgumentParser(
         description="Generate specialized talent search prompts for Gemini Enterprise."
     )
@@ -104,44 +116,53 @@ def main() -> int:
         "--preset",
         choices=list(PROMPT_TEMPLATES.keys()),
         default=None,
-        help="Use a pre-configured scenario preset",
+        help="Use a pre-configured scenario preset (CLI flags override preset fields)",
     )
-    parser.add_argument("--role", type=str, default="Chief Information Officer", help="Target executive role")
-    parser.add_argument("--industry", type=str, default="Healthcare", help="Target industry")
-    parser.add_argument("--count", type=int, default=5, help="Number of candidates (default: 5)")
-    parser.add_argument("--focus", type=str, default="", help="Special technical or strategic focus areas")
-    parser.add_argument("--location", type=str, default="United States", help="Geographic scope")
+    parser.add_argument("--role", type=non_empty_str, default=None, help="Target executive role")
+    parser.add_argument("--industry", type=non_empty_str, default=None, help="Target industry")
+    parser.add_argument("--count", type=positive_int, default=None, help="Number of candidates (default: 5)")
+    parser.add_argument("--focus", type=str, default=None, help="Special technical or strategic focus areas")
+    parser.add_argument("--location", type=str, default=None, help="Geographic scope")
     parser.add_argument("--list-presets", action="store_true", help="List all available presets")
-    parser.add_argument("--output", type=str, default=None, help="Save prompt to file")
+    parser.add_argument("--output", type=non_empty_str, default=None, help="Save prompt to file")
 
     args = parser.parse_args()
 
     if args.list_presets:
         print("Available Preset Scenarios:")
         for key, p in PROMPT_TEMPLATES.items():
-            print(f"  • {key:22}: {p['title']}")
+            print(f"  - {key:22}: {p['title']}")
         return 0
 
-    if args.preset:
+    if args.preset is not None:
         preset = PROMPT_TEMPLATES[args.preset]
-        prompt = build_system_and_user_prompt(
-            role=preset["role"],
-            industry=preset["industry"],
-            count=int(preset["count"]),
-            focus=preset["focus"],
-        )
+        role = args.role if args.role is not None else preset["role"]
+        industry = args.industry if args.industry is not None else preset["industry"]
+        count = args.count if args.count is not None else int(preset["count"])
+        focus = args.focus if args.focus is not None else preset["focus"]
+        location = args.location if args.location is not None else "United States"
     else:
-        prompt = build_system_and_user_prompt(
-            role=args.role,
-            industry=args.industry,
-            count=args.count,
-            focus=args.focus,
-            location=args.location,
-        )
+        role = args.role if args.role is not None else "Chief Information Officer"
+        industry = args.industry if args.industry is not None else "Healthcare"
+        count = args.count if args.count is not None else 5
+        focus = args.focus if args.focus is not None else ""
+        location = args.location if args.location is not None else "United States"
 
-    if args.output:
-        with open(args.output, "w", encoding="utf-8") as f:
-            f.write(prompt)
+    prompt = build_system_and_user_prompt(
+        role=role,
+        industry=industry,
+        count=count,
+        focus=focus,
+        location=location,
+    )
+
+    if args.output is not None:
+        try:
+            with open(args.output, "w", encoding="utf-8") as f:
+                f.write(prompt)
+        except OSError as exc:
+            print(f"Error writing file '{args.output}': {exc}", file=sys.stderr)
+            return 1
         print(f"Saved prompt to {args.output}", file=sys.stderr)
     else:
         print(prompt)

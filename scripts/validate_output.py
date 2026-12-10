@@ -13,6 +13,29 @@ import re
 import sys
 from typing import List, Tuple
 
+try:
+    from ._common import (
+        configure_utf8_stdio,
+        is_missing_field,
+        is_table_line,
+        is_valid_http_url,
+        non_empty_str,
+        parse_markdown_link,
+        positive_int,
+        split_markdown_row,
+    )
+except ImportError:
+    from _common import (
+        configure_utf8_stdio,
+        is_missing_field,
+        is_table_line,
+        is_valid_http_url,
+        non_empty_str,
+        parse_markdown_link,
+        positive_int,
+        split_markdown_row,
+    )
+
 
 REQUIRED_HEADERS = [
     "#",
@@ -24,6 +47,9 @@ REQUIRED_HEADERS = [
     "public source url",
 ]
 
+_SEP_CELL_RE = re.compile(r"^:?-+:?$")
+_POSITIVE_INT_RE = re.compile(r"^[1-9]\d*$")
+
 
 def validate_markdown_output(
     content: str,
@@ -31,15 +57,18 @@ def validate_markdown_output(
     strict_no_filler: bool = False,
 ) -> Tuple[bool, List[str], List[str]]:
     """
-    Validates Markdown table content against Talent Intelligence Agent standards.
+    Validate Markdown table content against Talent Intelligence Agent standards.
 
     Returns:
         (is_valid, error_messages, warning_messages)
     """
+    if min_candidates < 1:
+        raise ValueError(f"min_candidates must be >= 1 (got {min_candidates})")
+
     errors: List[str] = []
     warnings: List[str] = []
 
-    lines = content.strip().splitlines()
+    lines = content.lstrip("\ufeff").strip().splitlines()
     if not lines:
         errors.append("Input content is empty.")
         return False, errors, warnings
@@ -47,9 +76,9 @@ def validate_markdown_output(
     # 1. Strict filler check (No non-table conversational text)
     if strict_no_filler:
         non_table_lines = [
-            l.strip()
-            for l in lines
-            if l.strip() and not (l.strip().startswith("|") and l.strip().endswith("|"))
+            line.strip()
+            for line in lines
+            if line.strip() and not is_table_line(line)
         ]
         if non_table_lines:
             errors.append(
@@ -58,11 +87,7 @@ def validate_markdown_output(
             )
 
     # 2. Extract Table lines
-    table_lines = [
-        l.strip()
-        for l in lines
-        if l.strip().startswith("|") and l.strip().endswith("|")
-    ]
+    table_lines = [line.strip() for line in lines if is_table_line(line)]
 
     if len(table_lines) < 3:
         errors.append(
@@ -71,10 +96,9 @@ def validate_markdown_output(
         return False, errors, warnings
 
     # 3. Check Header Columns
-    header_line = table_lines[0]
-    header_cols = [c.strip().lower() for c in header_line.split("|")[1:-1]]
+    header_cols = [c.lower() for c in split_markdown_row(table_lines[0])]
 
-    if len(header_cols) < 7:
+    if len(header_cols) != 7:
         errors.append(
             f"Table header must have exactly 7 columns. Found {len(header_cols)}: {header_cols}"
         )
@@ -82,13 +106,13 @@ def validate_markdown_output(
         for idx, req in enumerate(REQUIRED_HEADERS):
             if req not in header_cols[idx]:
                 warnings.append(
-                    f"Header column {idx+1} is '{header_cols[idx]}', expected match for '{req}'"
+                    f"Header column {idx + 1} is '{header_cols[idx]}', expected match for '{req}'"
                 )
 
     # 4. Check Separator Row
     separator_line = table_lines[1]
-    sep_cols = [c.strip() for c in separator_line.split("|")[1:-1]]
-    if not all(re.match(r"^:?-+:?$", s) for s in sep_cols if s):
+    sep_cols = split_markdown_row(separator_line)
+    if len(sep_cols) != 7 or not all(_SEP_CELL_RE.match(s) for s in sep_cols):
         errors.append(f"Invalid Markdown table delimiter row: '{separator_line}'")
 
     # 5. Check Data Rows
@@ -99,7 +123,7 @@ def validate_markdown_output(
         )
 
     for row_idx, row in enumerate(data_rows, start=1):
-        cols = [c.strip() for c in row.split("|")[1:-1]]
+        cols = split_markdown_row(row)
         if len(cols) != 7:
             errors.append(
                 f"Row {row_idx} has {len(cols)} columns instead of the required 7. Line: '{row}'"
@@ -108,48 +132,47 @@ def validate_markdown_output(
 
         idx_val, name, pos, comp, bg, exp, src = cols
 
-        # Check required fields
-        if not name or name.upper() == "N/A":
+        if not _POSITIVE_INT_RE.match(idx_val):
+            errors.append(f"Row {row_idx}: '#' must be a positive integer. Found: '{idx_val}'")
+        if is_missing_field(name):
             errors.append(f"Row {row_idx}: 'Full Name' cannot be empty.")
-        if not pos or pos.upper() == "N/A":
+        if is_missing_field(pos):
             errors.append(f"Row {row_idx}: 'Current Position' cannot be empty.")
-        if not comp or comp.upper() == "N/A":
+        if is_missing_field(comp):
             errors.append(f"Row {row_idx}: 'Current Company' cannot be empty.")
+        if not bg:
+            errors.append(f"Row {row_idx}: 'Relevant Background' cannot be empty.")
+        if not exp:
+            errors.append(f"Row {row_idx}: 'Key Expertise' cannot be empty.")
 
-        # Check URL validity
-        url_match = re.search(r"https?://[^\s\)\>]+", src)
-        if not url_match:
+        _, url, is_md_link = parse_markdown_link(src)
+        if not url or not is_valid_http_url(url):
             errors.append(
                 f"Row {row_idx}: 'Public Source URL' must contain a valid HTTP/HTTPS URL. Found: '{src}'"
             )
-        else:
-            url = url_match.group(0)
-            if not ("http://" in url or "https://" in url):
-                errors.append(f"Row {row_idx}: Malformed URL: '{url}'")
-
-        # Check link markdown formatting recommendation
-        if not re.search(r"\[.+?\]\(https?://[^\s\)]+\)", src):
+        elif not is_md_link:
             warnings.append(
                 f"Row {row_idx}: Public Source URL '{src}' should ideally be formatted as a Markdown link `[Source Title](URL)`."
             )
 
-    is_valid = len(errors) == 0
-    return is_valid, errors, warnings
+    return len(errors) == 0, errors, warnings
 
 
 def main() -> int:
+    configure_utf8_stdio()
+
     parser = argparse.ArgumentParser(
         description="Validate Markdown output against Talent Intelligence Agent standards."
     )
     parser.add_argument(
         "--input",
-        type=str,
+        type=non_empty_str,
         default=None,
         help="Path to Markdown file to validate (reads from stdin if omitted)",
     )
     parser.add_argument(
         "--min-candidates",
-        type=int,
+        type=positive_int,
         default=1,
         help="Minimum number of candidate rows expected (default: 1)",
     )
@@ -161,15 +184,19 @@ def main() -> int:
 
     args = parser.parse_args()
 
-    if args.input:
+    if args.input is not None:
         try:
-            with open(args.input, "r", encoding="utf-8") as f:
+            with open(args.input, "r", encoding="utf-8-sig") as f:
                 content = f.read()
-        except OSError as e:
-            print(f"Error reading file '{args.input}': {e}", file=sys.stderr)
+        except (OSError, UnicodeDecodeError) as exc:
+            print(f"Error reading file '{args.input}': {exc}", file=sys.stderr)
             return 1
     else:
-        content = sys.stdin.read()
+        try:
+            content = sys.stdin.read()
+        except (OSError, UnicodeDecodeError) as exc:
+            print(f"Error reading stdin: {exc}", file=sys.stderr)
+            return 1
 
     is_valid, errors, warnings = validate_markdown_output(
         content=content,
@@ -192,10 +219,10 @@ def main() -> int:
             print(f"  - {e}")
         print("\nStatus: FAILED")
         return 1
-    else:
-        print("\n[✓] Validation Passed! Table strictly complies with executive specifications.")
-        print("Status: PASSED")
-        return 0
+
+    print("\n[OK] Validation Passed! Table strictly complies with executive specifications.")
+    print("Status: PASSED")
+    return 0
 
 
 if __name__ == "__main__":

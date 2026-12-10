@@ -79,7 +79,7 @@ Assemble the gathered intelligence into the standardized Markdown table structur
 
 | # | Full Name | Current Position | Current Company | Relevant Background & Prior Experience | Key Expertise & Notable Achievements | Public Source URL |
 |---|---|---|---|---|---|---|
-| 1 | [Candidate Name] | [Exact Title] | [Company Name] | [Previous roles, notable past companies, degrees/certifications] | [Key domain expertise, strategic initiatives led, quantifiable impact] | [[Link Text](https://example.com/source)] |
+| 1 | [Candidate Name] | [Exact Title] | [Company Name] | [Previous roles, notable past companies, degrees/certifications] | [Key domain expertise, strategic initiatives led, quantifiable impact] | [Link Text](https://example.com/source) |
 
 #### Schema Guidelines:
 - **Index (`#`):** Sequential number ($1$ to $N$).
@@ -109,7 +109,8 @@ This skill includes Python automation scripts located in the `scripts/` director
    - Generates search strategies, extracts candidate profiles, and formats outputs to Markdown, CSV, or JSON.
    - Example usage:
      ```bash
-     python3 scripts/talent_search.py --role "Chief Actuary" --industry "Healthcare" --count 5
+     python3 scripts/talent_search.py --role "Chief Actuary" --industry "Healthcare" --generate-queries-only
+     python3 scripts/talent_search.py --sample --role "Chief Actuary" --industry "Healthcare" --count 5
      ```
 
 2. **Table & Output Validator:**
